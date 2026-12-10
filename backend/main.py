@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import os
 import random
+import sys
+import tempfile
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
@@ -12,9 +14,13 @@ from typing import Any
 import numpy as np
 import pandas as pd
 from dotenv import load_dotenv
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import APIRouter, FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
+
+BASE_DIR = Path(__file__).resolve().parent
+if str(BASE_DIR) not in sys.path:
+    sys.path.insert(0, str(BASE_DIR))
 
 from data.questions_seed import QUESTIONS_SEED
 from database import Database
@@ -23,9 +29,11 @@ from ml.performance_model import PerformanceMLPipeline
 
 load_dotenv()
 
-BASE_DIR = Path(__file__).resolve().parent
-DB_PATH = BASE_DIR / "data" / "interview_assistant.db"
-TRAINING_CSV_PATH = BASE_DIR / "data" / "interview_training_dataset.csv"
+DATA_DIR = BASE_DIR / "data"
+IS_VERCEL = bool(os.getenv("VERCEL"))
+WRITABLE_DIR = Path(tempfile.gettempdir()) if IS_VERCEL else DATA_DIR
+DB_PATH = WRITABLE_DIR / "interview_assistant.db"
+TRAINING_CSV_PATH = DATA_DIR / "interview_training_dataset.csv"
 
 app = FastAPI(
     title="AI Interview Preparation Assistant API",
@@ -35,6 +43,8 @@ app = FastAPI(
     ),
     version="1.0.0",
 )
+
+api_router = APIRouter()
 
 allowed_origins = os.getenv(
     "CORS_ORIGINS",
@@ -233,7 +243,7 @@ def _compute_topic_recommendations(answers: list[dict[str, Any]]) -> list[dict[s
 # ---------------------------------------------------------------------------
 
 
-@app.get("/health")
+@api_router.get("/health")
 def health_check() -> dict[str, Any]:
     return {
         "status": "healthy",
@@ -246,7 +256,7 @@ def health_check() -> dict[str, Any]:
     }
 
 
-@app.get("/questions")
+@api_router.get("/questions")
 def get_questions(
     search: str | None = Query(default=None),
     language: str | None = Query(default=None),
@@ -293,7 +303,7 @@ def get_questions(
     }
 
 
-@app.post("/questions/{question_id}/bookmark")
+@api_router.post("/questions/{question_id}/bookmark")
 def toggle_question_bookmark(question_id: str) -> dict[str, Any]:
     if question_id not in QUESTIONS_BY_ID:
         raise HTTPException(status_code=404, detail="Question not found.")
@@ -306,7 +316,7 @@ def toggle_question_bookmark(question_id: str) -> dict[str, Any]:
 # ---------------------------------------------------------------------------
 
 
-@app.post("/interview/start")
+@api_router.post("/interview/start")
 def start_interview(payload: StartInterviewRequest) -> dict[str, Any]:
     selected = _select_questions(
         job_role=payload.job_role,
@@ -341,7 +351,7 @@ def start_interview(payload: StartInterviewRequest) -> dict[str, Any]:
     }
 
 
-@app.post("/interview/submit-answer")
+@api_router.post("/interview/submit-answer")
 def submit_answer(payload: SubmitAnswerRequest) -> dict[str, Any]:
     session = db.get_interview(payload.interview_id)
     if not session:
@@ -378,7 +388,7 @@ def submit_answer(payload: SubmitAnswerRequest) -> dict[str, Any]:
     }
 
 
-@app.post("/interview/{interview_id}/complete")
+@api_router.post("/interview/{interview_id}/complete")
 def complete_interview(interview_id: str) -> dict[str, Any]:
     session = db.get_interview(interview_id)
     if not session:
@@ -424,7 +434,7 @@ def complete_interview(interview_id: str) -> dict[str, Any]:
     }
 
 
-@app.get("/interview/history")
+@api_router.get("/interview/history")
 def get_interview_history(
     search: str | None = Query(default=None),
     role: str | None = Query(default=None),
@@ -461,7 +471,7 @@ def get_interview_history(
     return {"interviews": filtered, "total": len(filtered)}
 
 
-@app.get("/interview/{interview_id}/results")
+@api_router.get("/interview/{interview_id}/results")
 def get_interview_results(interview_id: str) -> dict[str, Any]:
     session = db.get_interview(interview_id)
     if not session:
@@ -497,7 +507,7 @@ def get_interview_results(interview_id: str) -> dict[str, Any]:
     }
 
 
-@app.delete("/interview/{interview_id}")
+@api_router.delete("/interview/{interview_id}")
 def delete_interview(interview_id: str) -> dict[str, Any]:
     deleted = db.delete_interview(interview_id)
     if not deleted:
@@ -505,7 +515,7 @@ def delete_interview(interview_id: str) -> dict[str, Any]:
     return {"deleted": True, "interview_id": interview_id}
 
 
-@app.delete("/history")
+@api_router.delete("/history")
 def clear_all_history() -> dict[str, Any]:
     db.clear_history()
     return {"cleared": True}
@@ -516,7 +526,7 @@ def clear_all_history() -> dict[str, Any]:
 # ---------------------------------------------------------------------------
 
 
-@app.get("/analytics/dashboard")
+@api_router.get("/analytics/dashboard")
 def get_dashboard_analytics() -> dict[str, Any]:
     sessions = db.list_interviews()
     completed = [s for s in sessions if s["status"] == "Completed" and s["overall_score"] is not None]
@@ -630,7 +640,7 @@ def get_dashboard_analytics() -> dict[str, Any]:
     }
 
 
-@app.get("/analytics/performance")
+@api_router.get("/analytics/performance")
 def get_detailed_performance() -> dict[str, Any]:
     dashboard = get_dashboard_analytics()
     sessions = [s for s in db.list_interviews() if s["status"] == "Completed"]
@@ -702,7 +712,7 @@ def get_detailed_performance() -> dict[str, Any]:
     }
 
 
-@app.get("/analytics/model")
+@api_router.get("/analytics/model")
 def get_model_insights() -> dict[str, Any]:
     sessions = [
         s for s in db.list_interviews() if s["status"] == "Completed" and s["overall_score"] is not None
@@ -845,21 +855,26 @@ def get_model_insights() -> dict[str, Any]:
 # ---------------------------------------------------------------------------
 
 
-@app.get("/profile")
+@api_router.get("/profile")
 def get_profile() -> dict[str, Any]:
     return db.get_profile()
 
 
-@app.put("/profile")
+@api_router.put("/profile")
 def update_profile(payload: ProfileUpdateRequest) -> dict[str, Any]:
     return db.update_profile(payload.model_dump())
 
 
-@app.get("/settings")
+@api_router.get("/settings")
 def get_settings() -> dict[str, Any]:
     return db.get_settings()
 
 
-@app.put("/settings")
+@api_router.put("/settings")
 def update_settings(payload: SettingsUpdateRequest) -> dict[str, Any]:
     return db.update_settings(payload.model_dump())
+
+
+# Mount routes at both root (for direct local uvicorn) and /api (for Vercel Services routing)
+app.include_router(api_router)
+app.include_router(api_router, prefix="/api")
